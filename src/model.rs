@@ -78,6 +78,7 @@ impl Batch {
 pub struct Shelf {
     pub id: u64,
     pub name: String,
+    pub note: String,
     pub items: Vec<Item>,
     anchor: Option<usize>,
 }
@@ -192,6 +193,12 @@ impl Book {
         self.shelves.iter_mut().find(|s| s.id == id)
     }
 
+    pub fn has_content(&self) -> bool {
+        self.shelves
+            .iter()
+            .any(|s| !s.items.is_empty() || !s.note.is_empty())
+    }
+
     pub fn name(&mut self, value: &str, rename: bool) -> Result<()> {
         let name = value.trim();
         ensure!(
@@ -236,6 +243,58 @@ impl Book {
     }
 }
 
+#[derive(Default)]
+pub struct Destinations(Vec<(PathBuf, u32)>);
+
+impl Destinations {
+    const LIMIT: usize = 8;
+
+    pub fn recent(&self) -> &[(PathBuf, u32)] {
+        &self.0
+    }
+
+    pub fn record_success(&mut self, folder: PathBuf) {
+        if !folder.is_absolute() {
+            return;
+        }
+        let count = self
+            .0
+            .iter()
+            .position(|(path, _)| path.as_os_str().eq_ignore_ascii_case(folder.as_os_str()))
+            .map_or(1, |index| self.0.remove(index).1.saturating_add(1));
+        self.0.insert(0, (folder, count));
+        self.0.truncate(Self::LIMIT);
+    }
+
+    pub fn save(&self, dir: &Path) -> Result<()> {
+        pulse_ui::save(&dir.join("destinations.json"), serde_json::to_vec(&self.0)?)?;
+        Ok(())
+    }
+
+    pub fn load(dir: &Path) -> Result<Self> {
+        let path = dir.join("destinations.json");
+        if !path.try_exists()? {
+            return Ok(Self::default());
+        }
+        let meta = path.symlink_metadata()?;
+        ensure!(
+            meta.is_file() && meta.len() <= 1 << 20,
+            "Invalid destination list"
+        );
+        let entries: Vec<(PathBuf, u32)> = serde_json::from_slice(&fs::read(path)?)?;
+        ensure!(
+            entries.len() <= Self::LIMIT
+                && entries.iter().all(|(path, count)| {
+                    path.is_absolute()
+                        && *count > 0
+                        && !path.to_string_lossy().contains(char::is_control)
+                }),
+            "Invalid destination list"
+        );
+        Ok(Self(entries))
+    }
+}
+
 pub fn fit_exe(local: Option<&Path>, sibling_dir: Option<&Path>) -> Option<PathBuf> {
     [
         local.map(|dir| dir.join(r"Rusty\apps\Fit\Fit.exe")),
@@ -260,6 +319,56 @@ pub fn fit_command(exe: Option<&Path>, batch: &Batch) -> Result<Command> {
 mod tests {
     use super::*;
     use crate::test_dir;
+
+    #[test]
+    fn instructions_belong_to_the_shelf_not_the_files_being_sent() {
+        let dir = test_dir();
+        let mut book = Book::default();
+        book.here().note = "Keep the red version\nAsk Zoë".into();
+        assert!(book.has_content());
+        let file = dir.path().join("choice.txt");
+        fs::write(&file, "yes").unwrap();
+        book.here()
+            .add(vec![Item::new(file.clone(), Clip::Original)]);
+        let batch = book.current().batch(None);
+        assert_eq!(batch.paths, [file]);
+        book.name("Send", true).unwrap();
+        book.name("Later", false).unwrap();
+        assert!(book.current().note.is_empty());
+        book.here().note = "Different instructions".into();
+        book.after_drag(&batch, true, true);
+        assert_eq!(book.current().note, "Different instructions");
+        book.remove_current();
+        assert!(book.current().items.is_empty());
+        assert_eq!(book.current().note, "Keep the red version\nAsk Zoë");
+        book.here().note.clear();
+        assert!(!book.has_content());
+    }
+
+    #[test]
+    fn recent_destinations_count_completed_batches_and_round_trip_without_accessing_targets() {
+        let dir = test_dir();
+        let mut folders = Destinations::default();
+        folders.record_success(dir.path().join("東京"));
+        folders.record_success(dir.path().join("Inbox"));
+        folders.record_success(dir.path().join("東京"));
+        folders.record_success(dir.path().join("INBOX"));
+        assert_eq!(
+            folders.recent(),
+            &[(dir.path().join("INBOX"), 2), (dir.path().join("東京"), 2)]
+        );
+        folders.save(dir.path()).unwrap();
+        let mut restored = Destinations::load(dir.path()).unwrap();
+        assert_eq!(restored.recent(), folders.recent());
+        assert!(!dir.path().join("東京").exists());
+        for i in 0..10 {
+            restored.record_success(dir.path().join(i.to_string()));
+        }
+        assert_eq!(restored.recent().len(), 8);
+        assert_eq!(restored.recent().last().unwrap().0, dir.path().join("2"));
+        fs::write(dir.path().join("destinations.json"), r#"[["relative",1]]"#).unwrap();
+        assert!(Destinations::load(dir.path()).is_err());
+    }
 
     #[test]
     fn readding_a_restored_file_refreshes_the_reference_and_new_items_join_the_stack() {

@@ -120,6 +120,7 @@ fn menu_action(ui: &mut Ui, action: &mut Option<Action>, label: &str, choice: Ac
 
 fn transfer_menu(ui: &mut Ui, action: &mut Option<Action>, row: Option<usize>, fit: bool) {
     menu_action(ui, action, "Copy files", Action::Copy(row));
+    menu_action(ui, action, "Copy to folder…", Action::CopyTo(row));
     menu_action(ui, action, "Export ZIP…", Action::Zip(row));
     if fit {
         menu_action(ui, action, "Open with Fit", Action::Fit(row));
@@ -235,6 +236,7 @@ impl App {
                     });
             });
             ui.add_space(2.);
+            self.shelf_tools(ui, t);
             self.hero(ui, t);
             if self.book.current().items.is_empty() {
                 self.empty_actions(ui, t);
@@ -242,6 +244,50 @@ impl App {
                 self.toolbar(ui, t);
                 self.list(ui, t);
             }
+        });
+    }
+
+    fn shelf_tools(&mut self, ui: &mut Ui, t: Palette) {
+        let shelf = self.book.current();
+        let note = &shelf.note;
+        ui.horizontal(|ui| {
+            if ui
+                .button(if note.is_empty() {
+                    "Add note…"
+                } else {
+                    "Edit note…"
+                })
+                .on_hover_text("Temporary instructions for this shelf   Ctrl+I")
+                .clicked()
+            {
+                self.action = Some(Action::Note);
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .add_enabled(
+                        !shelf.items.is_empty() && self.transfer.is_none(),
+                        Button::new("Copy to folder…"),
+                    )
+                    .on_hover_text("Choose a recent folder or browse   Ctrl+Shift+F")
+                    .clicked()
+                {
+                    self.action = Some(Action::CopyTo(None));
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    let label = if note.is_empty() {
+                        small(t, "Instructions for this shelf only")
+                    } else {
+                        RichText::new(note.lines().next().unwrap_or_default()).color(t.ink)
+                    };
+                    let response = ui.add(Label::new(label).truncate().sense(Sense::click()));
+                    if response.clicked() {
+                        self.action = Some(Action::Note);
+                    }
+                    if !note.is_empty() {
+                        response.on_hover_text(note);
+                    }
+                });
+            });
         });
     }
 
@@ -326,14 +372,23 @@ impl App {
                         self.action = Some(Action::Copy(None));
                     }
                     if ui
-                        .add_enabled(!empty && self.zip.is_none(), Button::new("ZIP"))
+                        .add_enabled(!empty && self.transfer.is_none(), Button::new("ZIP"))
                         .clicked()
                     {
                         self.action = Some(Action::Zip(None));
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.menu_button("•••", |ui| {
+                            menu_action(ui, &mut self.action, "Shelf note…", Action::Note);
                             menu_action(ui, &mut self.action, "Add folders…", Action::Pick(true));
+                            if !empty {
+                                menu_action(
+                                    ui,
+                                    &mut self.action,
+                                    "Copy to folder…",
+                                    Action::CopyTo(None),
+                                );
+                            }
                             if self.fit.is_some() && !empty {
                                 menu_action(
                                     ui,
@@ -444,6 +499,8 @@ impl App {
             let left = rect.left() + size * 2. + 10.;
             let detail = if self.hovered {
                 format!("Add to {}", shelf.name)
+            } else if compact && !shelf.note.is_empty() {
+                format!("Note: {}", shelf.note.lines().next().unwrap_or_default())
             } else if empty {
                 "Files, images or text".to_string()
             } else if compact {
@@ -616,7 +673,7 @@ impl App {
                     self.action = Some(Action::Refresh);
                 }
                 if ui
-                    .add_enabled(self.zip.is_none(), Button::new("Export ZIP"))
+                    .add_enabled(self.transfer.is_none(), Button::new("Export ZIP"))
                     .on_hover_text("Ctrl+Shift+S")
                     .clicked()
                 {
@@ -793,18 +850,27 @@ impl App {
         ui.spacing_mut().interact_size.y = 22.;
         ui.spacing_mut().button_padding = vec2(6., 2.);
         ui.horizontal(|ui| {
-            if let Some(zip) = &self.zip {
+            if let Some(progress) = &self.transfer {
                 ui.spinner();
-                if ui.small_button("Cancel").clicked() {
-                    zip.cancel.store(true, Relaxed);
+                if ui
+                    .small_button("Cancel")
+                    .on_hover_text("Folder copies stop between files")
+                    .clicked()
+                {
+                    progress.cancel.store(true, Relaxed);
                 }
+                let operation = if self.jobs.contains(&Job::Zip) {
+                    "ZIP"
+                } else {
+                    "Folder copy"
+                };
                 ui.add(
                     Label::new(small(
                         t,
                         format!(
-                            "ZIP  ·  {} entries  ·  {}",
-                            zip.entries.load(Relaxed),
-                            ui::bytes(zip.bytes.load(Relaxed))
+                            "{operation}  ·  {} entries  ·  {}",
+                            progress.entries.load(Relaxed),
+                            ui::bytes(progress.bytes.load(Relaxed))
                         ),
                     ))
                     .truncate(),
@@ -815,6 +881,8 @@ impl App {
                     t,
                     match job {
                         Job::Collect => "Collecting…",
+                        Job::ChooseFolder => "Choosing folder…",
+                        Job::CopyTo => "Copying to folder…",
                         Job::Copy => "Copying…",
                         Job::Refresh => "Checking files…",
                         Job::Fit => "Opening Fit…",
@@ -882,7 +950,7 @@ impl App {
                 self.action = Some(Action::ToggleFloat);
             }
         });
-        let before = (self.auto_show, self.auto_clear);
+        let before = (self.auto_show, self.auto_clear, self.remember_folders);
         ScrollArea::vertical().show(ui, |ui| {
             if let Some(message) = &self.host_error { ui.colored_label(t.danger, message); }
             ui::panel(ui, t, |ui| {
@@ -895,12 +963,21 @@ impl App {
             });
             ui::panel(ui, t, |ui| {
                 ui.label(ui::section("Temporary shelves"));
-                ui.label("Files stay in their original folders. Closing Shelf forgets the lists and names.");
+                ui.label("Closing Shelf forgets the lists, names and notes. Notes are not sent with files.");
                 ui.label(small(t, "Text and image clips are saved locally as TXT and PNG files. They remain available to receiving apps after you close Shelf. Remove old clips manually in Explorer."));
                 ui.horizontal(|ui| {
                     if ui.button("Open clips folder").clicked() { self.action = Some(Action::Clips); }
                     ui.add(Label::new(small(t, self.shell.dir.join("Clips").display().to_string())).truncate());
                 });
+            });
+            ui::panel(ui, t, |ui| {
+                ui.label(ui::section("Destination suggestions"));
+                ui.label(small(t, "Copy to folder offers the last eight folders used for successful copies and ZIP exports, with usage counts."));
+                ui.checkbox(&mut self.remember_folders, "Keep folder suggestions between sessions on this PC");
+                let count = self.destinations.recent().len();
+                if ui.add_enabled(count > 0, Button::new(format!("Clear suggestions ({count})…"))).clicked() {
+                    self.prompt = Some(Prompt::ForgetDestinations);
+                }
             });
             ui::panel(ui, t, |ui| {
                 ui.label(ui::section("Rusty Fit"));
@@ -916,17 +993,155 @@ impl App {
                 for (name, keys) in [
                     ("Float / manage", "Ctrl+M"), ("New / rename / next", "Ctrl+N   ·   F2   ·   Ctrl+Tab"),
                     ("Add files / folders", "Ctrl+O   ·   Ctrl+Shift+O"), ("Paste / copy files", "Ctrl+V   ·   Ctrl+C"),
+                    ("Shelf note / copy to folder", "Ctrl+I   ·   Ctrl+Shift+F"),
                     ("Select / deselect all", "Ctrl+A   ·   Esc"), ("Remove selection", "Delete"),
                     ("Export ZIP / refresh", "Ctrl+Shift+S   ·   F5"),
                 ] { ui::property(ui, t, name, keys); }
             });
         });
-        if before != (self.auto_show, self.auto_clear) {
+        if before != (self.auto_show, self.auto_clear, self.remember_folders) {
             self.save_behavior();
+            if before.2 != self.remember_folders {
+                self.save_destinations();
+            }
         }
     }
 
-    pub(super) fn dialog(&mut self, ctx: &Context) {
+    fn note_dialog(&mut self, ui: &mut Ui, value: &mut String, first: &mut bool) -> bool {
+        let t = self.shell.t;
+        ui.label(ui::section("Shelf note"));
+        ui.label(small(t, "This session only · Not sent with files"));
+        let height = (ui.ctx().content_rect().height() - 175.).clamp(58., 225.);
+        ScrollArea::vertical().max_height(height).show(ui, |ui| {
+            let edit = ui.add(
+                TextEdit::multiline(value)
+                    .id_salt(("note", self.book.current().id))
+                    .desired_width(f32::INFINITY)
+                    .desired_rows(5)
+                    .hint_text("Add instructions or a reminder…")
+                    .char_limit(2_000),
+            );
+            if *first {
+                edit.request_focus();
+                *first = false;
+            }
+        });
+        ui.horizontal(|ui| {
+            if ui::primary(ui, t, "Save note").clicked() {
+                self.book.here().note = value.trim().to_owned();
+                return true;
+            }
+            let cancel = ui.button("Cancel").clicked();
+            ui.label(small(t, format!("{} / 2,000", value.chars().count())));
+            cancel
+        })
+        .inner
+    }
+
+    fn folder_dialog(
+        &mut self,
+        ui: &mut Ui,
+        frame: &eframe::Frame,
+        batch: &mut Batch,
+        folder: &mut Option<PathBuf>,
+    ) -> bool {
+        let t = self.shell.t;
+        ui.set_width((ui.ctx().content_rect().width() - 70.).clamp(280., 540.));
+        ui.label(ui::section(format!(
+            "Copy {} to folder",
+            items(batch.paths.len())
+        )));
+        if self.jobs.contains(&Job::ChooseFolder) {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Waiting for folder selection…");
+            });
+            return false;
+        }
+        ui.horizontal(|ui| {
+            if ui.button("Browse…").clicked() {
+                self.choose_folder(frame);
+            }
+            if let Some(path) = folder.as_ref() {
+                let text = path.display().to_string();
+                let name = path
+                    .file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy();
+                ui.add(Label::new(RichText::new(name).color(t.accent)).truncate())
+                    .on_hover_text(text);
+            } else {
+                ui.label(small(t, "Choose a destination"));
+            }
+        });
+        let height = (ui.ctx().content_rect().height() - 175.).clamp(48., 360.);
+        ScrollArea::vertical().max_height(height).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            if let Some(path) = folder.as_ref() {
+                ui.add(Label::new(path.display().to_string()).wrap());
+            }
+            ui.label(small(
+                t,
+                "Names in use get a number. Originals and shelf items stay in place.",
+            ));
+            let recent = self.destinations.recent();
+            if recent.is_empty() {
+                ui.label(small(
+                    t,
+                    "Folders appear here after a successful copy or ZIP export.",
+                ));
+            } else {
+                ui.label(small(t, "Recent folders · Successful copies and ZIPs"));
+                for (path, count) in recent {
+                    let text = format!("{count}×   ·   {}", path.display());
+                    if ui
+                        .add(
+                            Button::new(&text)
+                                .selected(folder.as_ref() == Some(path))
+                                .min_size(vec2(ui.available_width(), 30.))
+                                .truncate(),
+                        )
+                        .on_hover_text(text)
+                        .clicked()
+                    {
+                        *folder = Some(path.clone());
+                    }
+                }
+            }
+            ui.collapsing("Review source items", |ui| {
+                ScrollArea::vertical().max_height(120.).show_rows(
+                    ui,
+                    22.,
+                    batch.paths.len(),
+                    |ui, range| {
+                        for path in &batch.paths[range] {
+                            let text = path.display().to_string();
+                            ui.add(Label::new(small(t, &text)).truncate())
+                                .on_hover_text(text);
+                        }
+                    },
+                );
+            });
+        });
+        ui.horizontal(|ui| {
+            let ready = folder.is_some()
+                && self.transfer.is_none()
+                && !self.jobs.contains(&Job::ChooseFolder);
+            if ui
+                .add_enabled_ui(ready, |ui| ui::primary(ui, t, "Copy here"))
+                .inner
+                .clicked()
+                && let Some(path) = folder.take()
+            {
+                self.copy_to(std::mem::take(&mut batch.paths), path);
+                return true;
+            }
+            ui.button("Cancel").clicked()
+        })
+        .inner
+    }
+
+    pub(super) fn dialog(&mut self, ctx: &Context, frame: &eframe::Frame) {
         let Some(mut prompt) = self.prompt.take() else {
             return;
         };
@@ -936,6 +1151,8 @@ impl App {
             ui.set_width((ctx.content_rect().width() - 70.).clamp(280., 420.));
             ui.spacing_mut().button_padding.x = 9.;
             match &mut prompt {
+                Prompt::Note { value, first } => close = self.note_dialog(ui, value, first),
+                Prompt::CopyTo { batch, folder } => close = self.folder_dialog(ui, frame, batch, folder),
                 Prompt::Name { rename, value, error, first } => {
                     ui.label(ui::section(if *rename { "Rename shelf" } else { "New shelf" }));
                     let input = ui.add(TextEdit::singleline(value).char_limit(40).hint_text("Shelf name").desired_width(f32::INFINITY));
@@ -972,17 +1189,26 @@ impl App {
                 prompt => {
                     let (title, confirm) = match prompt {
                         Prompt::Forget(batch) => (format!("Remove {}?", items(batch.paths.len())), "Remove"),
+                        Prompt::ForgetDestinations => ("Clear destination suggestions?".into(), "Clear suggestions"),
                         Prompt::Delete => (format!("Delete “{}”?", self.book.current().name), "Delete shelf"),
                         _ => ("Close and forget all shelves?".into(), "Close Shelf"),
                     };
                     ui.label(ui::section(title));
-                    ui.label("Only shelf references will be removed. Originals and saved clips will stay on disk.");
+                    ui.label(match prompt {
+                        Prompt::ForgetDestinations => "This forgets the folder paths and counts, not the folders or files.",
+                        Prompt::Forget(_) => "Only shelf references will be removed. Notes, originals and saved clips will stay.",
+                        _ => "Temporary notes and shelf lists will be forgotten. Originals and saved clips stay on disk.",
+                    });
                     ui.horizontal(|ui| {
                         if ui.button("Cancel").clicked() { close = true; }
                         if ui.add_enabled(self.jobs.is_empty(), Button::new(RichText::new(confirm).color(t.danger))).clicked() {
                             match prompt {
                                 Prompt::Forget(batch) => {
                                     if let Some(s) = self.book.find(batch.shelf) { s.forget(&batch.paths); }
+                                }
+                                Prompt::ForgetDestinations => {
+                                    self.destinations = Destinations::default();
+                                    if self.remember_folders { self.save_destinations(); }
                                 }
                                 Prompt::Delete => self.book.remove_current(),
                                 Prompt::Quit => {
@@ -999,7 +1225,7 @@ impl App {
                 }
             }
         });
-        if !close && !modal.should_close() {
+        if !close && (!modal.should_close() || self.jobs.contains(&Job::ChooseFolder)) {
             self.prompt = Some(prompt);
         }
     }

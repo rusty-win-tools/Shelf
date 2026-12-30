@@ -1,145 +1,32 @@
+use crate::transfer::{self, Progress};
 use anyhow::{Context, Result, ensure};
 use std::{
-    collections::{HashMap, HashSet},
-    fs::{self, OpenOptions},
     io::{BufWriter, Read, Write},
-    os::windows::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
-};
-use windows::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+    sync::atomic::Ordering::Relaxed,
 };
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
-#[derive(Default)]
-pub struct Progress {
-    pub entries: AtomicU64,
-    pub bytes: AtomicU64,
-    pub cancel: AtomicBool,
-}
-
-impl Progress {
-    fn check(&self) -> Result<()> {
-        ensure!(!self.cancel.load(Relaxed), "ZIP export canceled");
-        Ok(())
-    }
-}
-
-#[derive(Default)]
-struct Names {
-    used: HashSet<String>,
-    next: HashMap<String, usize>,
-}
-
-impl Names {
-    fn unique(&mut self, path: &Path) -> Result<String> {
-        let name = path
-            .file_name()
-            .context("Select a folder, not an entire drive")?
-            .to_string_lossy();
-        let key = name.to_uppercase();
-        let base = key.split('.').next().unwrap_or("").trim();
-        ensure!(
-            !name.is_empty()
-                && !name.ends_with(['.', ' '])
-                && !name
-                    .chars()
-                    .any(|c| c.is_control() || r#"\/:*?"<>|"#.contains(c))
-                && !matches!(base, "CON" | "PRN" | "AUX" | "NUL")
-                && !["COM", "LPT"].iter().any(|prefix| base
-                    .strip_prefix(prefix)
-                    .is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit())),
-            "Cannot safely put {name} into a ZIP"
-        );
-        if self.used.insert(key.clone()) {
-            return Ok(name.into_owned());
-        }
-        let (stem, ext) = name
-            .rfind('.')
-            .filter(|i| *i > 0)
-            .map_or((&*name, ""), |i| name.split_at(i));
-        let number = self.next.entry(key).or_insert(2);
-        loop {
-            let candidate = format!("{stem} ({number}){ext}");
-            *number += 1;
-            if self.used.insert(candidate.to_uppercase()) {
-                return Ok(candidate);
-            }
-        }
-    }
-}
-
-fn inspect(path: &Path) -> Result<fs::Metadata> {
-    let m =
-        fs::symlink_metadata(path).with_context(|| format!("Cannot access {}", path.display()))?;
-    ensure!(
-        m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0,
-        "ZIP export does not follow links, junctions or placeholders: {}",
-        path.display()
-    );
-    ensure!(
-        m.is_file() || m.is_dir(),
-        "Unsupported file: {}",
-        path.display()
-    );
-    Ok(m)
-}
-
 pub fn export(paths: &[PathBuf], destination: &Path, progress: &Progress) -> Result<()> {
-    ensure!(!paths.is_empty(), "Select at least one item");
     let parent = destination.parent().context("Choose a ZIP destination")?;
     ensure!(
         !destination.try_exists()?,
         "A file already exists here. Choose a new name."
     );
-    let folder = parent.canonicalize()?;
-    let mut names = Names::default();
-    let mut queue = Vec::new();
-    for path in paths {
-        progress.check()?;
-        if inspect(path)?.is_dir() {
-            ensure!(
-                !folder.starts_with(path.canonicalize()?),
-                "Save the ZIP outside the folders being exported"
-            );
-        }
-        queue.push((path.clone(), names.unique(path)?));
-    }
-    queue.reverse();
+    let roots = transfer::roots(paths, parent, progress)?;
     let mut staged = tempfile::Builder::new()
         .prefix(".shelf-")
         .tempfile_in(parent)?;
     let mut zip = ZipWriter::new(BufWriter::new(staged.as_file_mut()));
     let mut buffer = vec![0; 256 * 1024];
-    while let Some((path, name)) = queue.pop() {
-        progress.check()?;
-        let m = inspect(&path)?;
+    transfer::walk(&roots, progress, |path, name, m| {
+        let name = name.to_string_lossy().replace('\\', "/");
         let options = SimpleFileOptions::default();
         if m.is_dir() {
             zip.add_directory(&name, options)?;
-            let mut children = Names::default();
-            for entry in
-                fs::read_dir(&path).with_context(|| format!("Cannot list {}", path.display()))?
-            {
-                progress.check()?;
-                let child = entry?.path();
-                let component = children.unique(&child)?;
-                queue.push((child, format!("{name}/{component}")));
-            }
         } else {
-            let mut file = OpenOptions::new()
-                .read(true)
-                .share_mode(FILE_SHARE_READ.0)
-                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
-                .open(&path)
-                .with_context(|| format!("Cannot read {}", path.display()))?;
+            let mut file = transfer::open_file(path)?;
             let opened = file.metadata()?;
-            ensure!(
-                opened.is_file() && opened.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0,
-                "File changed during export: {}",
-                path.display()
-            );
             zip.start_file(
                 name,
                 options
@@ -163,8 +50,8 @@ pub fn export(paths: &[PathBuf], destination: &Path, progress: &Progress) -> Res
                 path.display()
             );
         }
-        progress.entries.fetch_add(1, Relaxed);
-    }
+        Ok(())
+    })?;
     zip.finish()?.flush()?;
     staged.as_file().sync_all()?;
     progress.check()?;
@@ -177,6 +64,10 @@ pub fn export(paths: &[PathBuf], destination: &Path, progress: &Progress) -> Res
 mod tests {
     use super::*;
     use crate::test_dir;
+    use std::{
+        fs::{self, OpenOptions},
+        os::windows::fs::OpenOptionsExt,
+    };
     use zip::ZipArchive;
 
     #[test]

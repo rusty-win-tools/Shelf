@@ -6,6 +6,7 @@ mod capture;
 mod model;
 mod native;
 mod ole;
+mod transfer;
 
 #[cfg(test)]
 fn test_dir() -> tempfile::TempDir {

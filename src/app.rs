@@ -1,11 +1,12 @@
 mod view;
 
 use crate::{
-    archive::{self, Progress},
+    archive,
     capture::{self, Collection, Payload},
-    model::{self, Batch, Book, Status},
+    model::{self, Batch, Book, Destinations, Status},
     native::{self, Host, Input},
     ole,
+    transfer::{self, Progress},
 };
 use anyhow::{Result, ensure};
 use pulse_ui::{
@@ -26,6 +27,8 @@ use url::Url;
 enum Job {
     Collect,
     Zip,
+    ChooseFolder,
+    CopyTo,
     Copy,
     Reveal,
     Refresh,
@@ -40,6 +43,8 @@ enum Done {
     FitFound(Option<PathBuf>),
     Drag(Batch),
     Saved(PathBuf),
+    FolderChosen(Option<PathBuf>),
+    CopiedTo(PathBuf, usize),
     Message(String),
     None,
 }
@@ -70,6 +75,15 @@ enum Prompt {
         error: String,
         first: bool,
     },
+    Note {
+        value: String,
+        first: bool,
+    },
+    CopyTo {
+        batch: Batch,
+        folder: Option<PathBuf>,
+    },
+    ForgetDestinations,
     Forget(Batch),
     Delete,
     Download(u64, Url),
@@ -82,6 +96,7 @@ enum Action {
     Switch(usize),
     New,
     Rename,
+    Note,
     Delete,
     Pick(bool),
     Paste,
@@ -92,6 +107,7 @@ enum Action {
     CopyText(usize),
     CheckFit,
     Copy(Option<usize>),
+    CopyTo(Option<usize>),
     Fit(Option<usize>),
     Zip(Option<usize>),
     Drag(Option<usize>),
@@ -119,8 +135,10 @@ pub struct App {
     bus: Bus,
     events: mpsc::Receiver<Event>,
     jobs: Vec<Job>,
-    zip: Option<Arc<Progress>>,
+    transfer: Option<Arc<Progress>>,
     saved_zip: Option<PathBuf>,
+    destinations: Destinations,
+    remember_folders: bool,
     fit: Option<PathBuf>,
     textures: HashMap<PathBuf, TextureHandle>,
     hovered: bool,
@@ -159,8 +177,10 @@ impl App {
             bus: bus.clone(),
             events,
             jobs: vec![],
-            zip: None,
+            transfer: None,
             saved_zip: None,
+            destinations: Destinations::default(),
+            remember_folders: prefs.get(2) == Some(&1),
             fit: None,
             textures: HashMap::new(),
             hovered: false,
@@ -175,6 +195,12 @@ impl App {
             downloads: VecDeque::new(),
             closing: false,
         };
+        if app.remember_folders {
+            match Destinations::load(&app.shell.dir) {
+                Ok(destinations) => app.destinations = destinations,
+                Err(e) => app.report(format!("Could not load destination suggestions: {e}"), true),
+            }
+        }
         match Host::install(pulse_ui::native::window(cc), app.settings(), move |msg| {
             bus.post(Event::Window(msg));
         }) {
@@ -206,9 +232,32 @@ impl App {
     fn save_behavior(&mut self) {
         if let Err(e) = pulse_ui::save(
             self.shell.dir.join("behavior").as_path(),
-            [self.auto_show as u8, self.auto_clear as u8],
+            [
+                self.auto_show as u8,
+                self.auto_clear as u8,
+                self.remember_folders as u8,
+            ],
         ) {
             self.shell.notice(format!("Could not save settings: {e}"));
+        }
+    }
+
+    fn save_destinations(&mut self) {
+        let result = if self.remember_folders {
+            self.destinations.save(&self.shell.dir)
+        } else {
+            Destinations::default().save(&self.shell.dir)
+        };
+        if let Err(e) = result {
+            self.shell
+                .notice(format!("Could not update saved destinations: {e}"));
+        }
+    }
+
+    fn used_folder(&mut self, folder: PathBuf) {
+        self.destinations.record_success(folder);
+        if self.remember_folders {
+            self.save_destinations();
         }
     }
 
@@ -232,8 +281,8 @@ impl App {
         match started {
             Ok(_) => self.jobs.push(job),
             Err(e) => {
-                if job == Job::Zip {
-                    self.zip = None;
+                if matches!(job, Job::Zip | Job::CopyTo) {
+                    self.transfer = None;
                 }
                 self.report(format!("Cannot start transfer: {e}"), true);
             }
@@ -242,6 +291,24 @@ impl App {
 
     fn find_fit(&mut self) {
         self.run(Job::FindFit, || Ok(Done::FitFound(locate_fit())));
+    }
+
+    fn choose_folder(&mut self, frame: &eframe::Frame) {
+        let dialog = rfd::FileDialog::new()
+            .set_parent(frame)
+            .set_title("Choose where to copy · Review before copying");
+        self.run(Job::ChooseFolder, move || {
+            Ok(Done::FolderChosen(dialog.pick_folder()))
+        });
+    }
+
+    fn copy_to(&mut self, paths: Vec<PathBuf>, folder: PathBuf) {
+        let progress = Arc::new(Progress::default());
+        self.transfer = Some(progress.clone());
+        self.run(Job::CopyTo, move || {
+            transfer::copy_to(&paths, &folder, &progress)?;
+            Ok(Done::CopiedTo(folder, paths.len()))
+        });
     }
 
     fn collect(&mut self, shelf: u64, payload: Option<Payload>) {
@@ -297,8 +364,8 @@ impl App {
         if let Some(i) = self.jobs.iter().position(|j| *j == job) {
             self.jobs.remove(i);
         }
-        if job == Job::Zip {
-            self.zip = None;
+        if matches!(job, Job::Zip | Job::CopyTo) {
+            self.transfer = None;
         }
         match result {
             Ok(Done::Collected(id, Collection::Ask(url))) => self.downloads.push_back((id, url)),
@@ -360,7 +427,21 @@ impl App {
             }
             Ok(Done::Saved(path)) => {
                 self.report(format!("Saved {}", path.display()), false);
+                if let Some(folder) = path.parent() {
+                    self.used_folder(folder.to_path_buf());
+                }
                 self.saved_zip = Some(path);
+            }
+            Ok(Done::FolderChosen(picked)) => {
+                if let Some(path) = picked
+                    && let Some(Prompt::CopyTo { folder, .. }) = &mut self.prompt
+                {
+                    *folder = Some(path);
+                }
+            }
+            Ok(Done::CopiedTo(folder, count)) => {
+                self.report(format!("Copied {count} to {}", folder.display()), false);
+                self.used_folder(folder);
             }
             Ok(Done::Message(text)) => self.report(text, false),
             Ok(Done::None) => {}
@@ -368,7 +449,7 @@ impl App {
                 self.report(format!("{e:#}"), true);
                 if matches!(
                     job,
-                    Job::Zip | Job::Fit | Job::Drag | Job::Copy | Job::Reveal
+                    Job::Zip | Job::CopyTo | Job::Fit | Job::Drag | Job::Copy | Job::Reveal
                 ) {
                     self.refresh();
                 }
@@ -477,6 +558,12 @@ impl App {
                     first: true,
                 });
             }
+            Action::Note => {
+                self.prompt = Some(Prompt::Note {
+                    value: current.note.clone(),
+                    first: true,
+                });
+            }
             Action::Delete => self.prompt = Some(Prompt::Delete),
             Action::Forget(row) => {
                 let batch = current.batch(row);
@@ -544,6 +631,19 @@ impl App {
                     )))
                 });
             }
+            Action::CopyTo(row) => {
+                if self.transfer.is_some() || self.jobs.contains(&Job::ChooseFolder) {
+                    self.report("Wait for the current transfer to finish.", false);
+                    return;
+                }
+                let batch = current.batch(row);
+                if !batch.paths.is_empty() {
+                    self.prompt = Some(Prompt::CopyTo {
+                        batch,
+                        folder: None,
+                    });
+                }
+            }
             Action::Fit(row) => {
                 let batch = current.batch(row);
                 self.run(Job::Fit, move || {
@@ -564,12 +664,12 @@ impl App {
                 });
             }
             Action::Zip(row) => {
-                if self.zip.is_some() {
+                if self.transfer.is_some() {
                     return;
                 }
                 let batch = current.batch(row);
                 let progress = Arc::new(Progress::default());
-                self.zip = Some(progress.clone());
+                self.transfer = Some(progress.clone());
                 let dialog = rfd::FileDialog::new()
                     .set_parent(frame)
                     .set_title("Save a new ZIP · Existing files cannot be replaced")
@@ -611,6 +711,10 @@ impl App {
         } else if self.page == 0 {
             if key(plain, Key::F2) {
                 self.action = Some(Action::Rename);
+            } else if key(ctrl, Key::I) {
+                self.action = Some(Action::Note);
+            } else if has_items && key(ctrl_shift, Key::F) {
+                self.action = Some(Action::CopyTo(None));
             } else if key(plain, Key::F5) {
                 self.action = Some(Action::Refresh);
             } else if key(ctrl, Key::Tab) {
@@ -665,9 +769,8 @@ impl eframe::App for App {
             if !self.jobs.is_empty() {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                 self.shell
-                    .notice("Wait for transfers to finish, or cancel the ZIP before closing.");
-            } else if self.book.shelves.iter().any(|s| !s.items.is_empty()) || self.prompt.is_some()
-            {
+                    .notice("Wait for transfers to finish or cancel the transfer before closing.");
+            } else if self.book.has_content() || self.prompt.is_some() {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                 if self.prompt.is_none() {
                     self.prompt = Some(Prompt::Quit);
@@ -688,7 +791,7 @@ impl eframe::App for App {
         {
             self.dispatch(ctx, frame, action);
         }
-        self.dialog(ctx);
+        self.dialog(ctx, frame);
         if let Some(host) = &self.host {
             host.update(self.settings());
         }

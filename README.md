@@ -21,6 +21,20 @@ Shelf accepts file paths as separate command-line arguments, including from Rust
 
 If installed, **Fit** launches `%LOCALAPPDATA%\Rusty\apps\Fit\Fit.exe` or `Fit.exe` beside Shelf, passing individual file paths without a shell. Select files, not folders. Use **Settings → Check again** after installing Fit.
 
+## Leave instructions on a shelf
+
+Choose **Add note…** or press **Ctrl+I**. Write a reminder of up to 2,000 characters, then **Save note**. The first line appears above the stack and on the floating shelf. Hover over the text in the full list to read more, or use **Edit note…** to change it. Save an empty note to clear it. The floating shelf also has **••• → Shelf note…**.
+
+Notes stay with their shelf through switches, renames and removal of items, even when the shelf is empty. They're for this session only: deleting the shelf or quitting forgets them. Notes aren't included when you drag, copy or export shelf items.
+
+## Copy to a folder
+
+1. Select rows, or leave everything unselected to copy the entire shelf. Choose **Copy to folder…** above the stack, in a row’s context menu or under **•••** on the floating shelf.
+2. Choose **Browse…** or select a recent folder. **Review source items** shows the paths captured when you opened the dialog. Check the destination, then choose **Copy here**. Browsing and selecting alone never copy anything.
+3. Shelf makes new copies in the background. Existing names get a number, such as `Report (2).txt`; folders are copied recursively, never merged. Neither originals nor shelf items are removed, even with auto-clear enabled. Use **Cancel** in the status bar to stop between files.
+
+Suggestions show up to eight folders, most recent first, and count **completed** folder copies and ZIP exports, not individual files. Failed or canceled transfers, clipboard copies and external drags don’t count. Folder paths are not checked until you copy. Suggestions are session-only by default. Opt into **Settings → Destination suggestions → Keep folder suggestions between sessions** to store paths and counts locally in `%LOCALAPPDATA%\Shelf\destinations.json`. Disable it to clear the saved list, or **Clear suggestions** to forget both current and saved entries. Neither action touches the folders.
+
 ## Shortcuts
 
 | Shortcut | Action |
@@ -29,22 +43,24 @@ If installed, **Fit** launches `%LOCALAPPDATA%\Rusty\apps\Fit\Fit.exe` or `Fit.e
 | Ctrl+N / F2 / Ctrl+Tab | Create, rename or switch shelves |
 | Ctrl+O / Ctrl+Shift+O | Add files / folders |
 | Ctrl+V / Ctrl+C | Paste / copy files |
+| Ctrl+I / Ctrl+Shift+F | Edit shelf note / choose a folder for copies |
 | Ctrl+A / Esc | Select all / clear the selection; Esc also cancels a drag |
 | Ctrl+Shift+S | Export a new ZIP |
 | F5 / Delete | Refresh availability / remove selected references with confirmation |
 
 ## Safety, privacy and limits
 
-- **Originals never move or get deleted by Shelf.** File and folder references point to their current contents. Unavailable paths are marked; restore or deselect them before sending. A second copy of the same path is ignored on that shelf. Remove, clear and delete affect only shelf references.
-- **Auto-clear is off by default.** It removes only the sent references when Windows OLE reports an accepted **copy** drop. A canceled, rejected or failed drag, clipboard copy, ZIP export or Fit launch never clears the shelf. Acceptance is not proof that a receiving app finished its own work.
+- **Originals never move or get deleted by Shelf.** File and folder references point to their current contents. Unavailable paths are marked; restore or deselect them before sending. A second copy of the same path is ignored on that shelf. Removing or clearing items affects only shelf references.
+- **Auto-clear is off by default.** It removes only the sent references when Windows OLE reports an accepted **copy** drop. A canceled, rejected or failed drag, clipboard or folder copy, ZIP export or Fit launch never clears the shelf. Acceptance is not proof that a receiving app finished its own work.
 - Shelf names and lists last only for this session. Clipboard text and image data become real UTF-8 `.txt` and `.png` files in `%LOCALAPPDATA%\Shelf\Clips`. These remain on disk so other apps can finish reading them. Use **Settings → Open clips folder** to manage them yourself. Appearance, behavior and session lock files are under `%LOCALAPPDATA%\Shelf`.
 - ZIP export streams files in the background. It retains folder structure and empty folders, suffixes colliding names, refuses links, junctions and reparse points, and never replaces an existing file. Choose a destination outside the source folders. Cancellation or failure does not publish a partial ZIP. Explorer and email clients handle their own filename conflicts.
+- Folder copies use the same source checks as ZIP export. Choose an existing, writable folder outside the source folders. Copies are prepared in a staging folder at the destination, then published one top-level item at a time. If publication is interrupted, already completed items stay and Shelf reports how many were copied. An unavailable recent folder can be replaced with **Browse…**.
 - Supported image sources include PNG/JPEG clipboard formats, Windows bitmaps, a virtual browser image file, and inline image data. BMP, PNG, JPEG, GIF and WebP clips become a single PNG frame. Clips are size-limited (64 MiB input; additional image dimension and memory limits apply). If the browser supplies just an HTTPS image link, Shelf asks before contacting that host. Downloads use Windows HTTPS without redirects, cookies or automatic authentication. Other links can be collected as text.
 - No clipboard history, uploads or telemetry. The automatic target watches Windows drag and capture signals, not file contents. Some sources do not expose these signals; use **Float shelf** or paste instead. Run both apps at the same privilege level. Destinations must accept standard Windows `CF_HDROP` files. A browser that withholds image data may require **Copy image** or saving a file first.
 
 ## Build
 
-Use stable Rust with the MSVC toolchain, Visual Studio C++ build tools and the Windows SDK (including `rc.exe`). Dependencies include the vendored `pulse_ui`/eframe, `windows` for OLE and WinHTTP, `rfd`, `image`, `zip` and `tempfile`. No separate runtime service is required.
+Use stable Rust with the MSVC toolchain, Visual Studio C++ build tools and the Windows SDK (including `rc.exe`). Dependencies include the vendored `pulse_ui`/eframe, `windows` for OLE, file copying and WinHTTP, `rfd`, `image`, `serde_json`, `zip` and `tempfile`. No separate runtime service is required.
 
 ```powershell
 cargo test --locked
@@ -52,4 +68,4 @@ cargo clippy --locked --all-targets -- -D warnings
 .\release.ps1
 ```
 
-Use `.\release.ps1 -Architecture arm64` with the corresponding Rust target and MSVC libraries for ARM64. Tests exercise native OLE data objects, browser image streams, Unicode, selection and handoff rules, ZIP round trips and failure paths without replacing the system clipboard.
+Use `.\release.ps1 -Architecture arm64` with the corresponding Rust target and MSVC libraries for ARM64. Tests exercise native OLE data objects, browser image streams, Unicode, shelf notes, destination history, selection and handoff rules, folder copies, ZIP round trips and failure paths without replacing the system clipboard.
