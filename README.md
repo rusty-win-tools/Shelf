@@ -6,7 +6,7 @@ Collect files from several folders, browser images and snippets of text. Drag th
 
 ## Windows downloads
 
-Sign in to GitHub with access to this repository. Check **Settings > System > About > System type** if you're unsure which file to use.
+Choose the download that matches **Settings > System > About > System type**. No GitHub account is required.
 
 | Your PC | Installer | Portable |
 | --- | --- | --- |
@@ -17,7 +17,9 @@ Sign in to GitHub with access to this repository. Check **Settings > System > Ab
 - **Portable:** Extract the ZIP to a folder and run `Shelf.exe`. No setup is required.
 
 The [latest release](https://github.com/rusty-win-tools/Shelf/releases/latest) includes standalone executables and checksums.
-To check a download, compare its `Get-FileHash` result in PowerShell with the entry for that filename in `SHA256SUMS.txt` (portable files) or `MSI-SHA256SUMS.txt` (installers).
+To verify an MSI, ZIP or EXE, open PowerShell in your download folder and run
+`Get-FileHash .\Shelf-windows-x64.msi -Algorithm SHA256`, replacing the filename with yours.
+Compare the hash with the entry for that filename in `SHA256SUMS.txt` from the same release.
 
 Requires Windows 10 or 11.
 
@@ -72,6 +74,22 @@ Suggestions show up to eight folders, most recent first, and count **completed**
 - Folder copies use the same source checks as ZIP export. Choose an existing, writable folder outside the source folders. Copies are prepared in a staging folder at the destination, then published one top-level item at a time. If publication is interrupted, already completed items stay and Shelf reports how many were copied. An unavailable recent folder can be replaced with **Browse…**.
 - Supported image sources include PNG/JPEG clipboard formats, Windows bitmaps, a virtual browser image file, and inline image data. BMP, PNG, JPEG, GIF and WebP clips become a single PNG frame. Clips are size-limited (64 MiB input; additional image dimension and memory limits apply). If the browser supplies just an HTTPS image link, Shelf asks before contacting that host. Downloads use Windows HTTPS without redirects, cookies or automatic authentication. Other links can be collected as text.
 - No clipboard history, uploads or telemetry. The automatic target watches Windows drag and capture signals, not file contents. Some sources do not expose these signals; use **Float shelf** or paste instead. Run both apps at the same privilege level. Destinations must accept standard Windows `CF_HDROP` files. A browser that withholds image data may require **Copy image** or saving a file first.
+
+## Worksets and offline guide
+
+Open **Worksets** from the sidebar or press **Ctrl+Alt+J**. Search page names,
+saved worksets and the built-in guide. Press Enter to open the first matching page.
+Choose **Build**, add pages in the order you use them, rearrange the steps and
+save a named workset. Reopen it under **Saved** and choose a step to go there.
+Press **Ctrl+Alt+J** again to pick up at the next step. A step changes the view;
+it never automatically runs a command. Up to 24 worksets are stored locally in
+`worksets.txt` alongside appearance settings.
+
+To reuse inputs, drop them into the app first. **Attach last drop** adds up to
+64 local paths to a draft. Saving records the paths in plain text, not the files
+or unsaved changes. Review the list and use **Open inputs in this view** to send
+it through the normal drop handler. Existing format and item limits still apply.
+Removing a workset never removes source files.
 
 ## Build
 
