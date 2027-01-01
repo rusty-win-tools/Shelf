@@ -80,6 +80,13 @@ Suggestions show up to eight folders, most recent first, and count **completed**
 - Supported image sources include PNG/JPEG clipboard formats, Windows bitmaps, a virtual browser image file, and inline image data. BMP, PNG, JPEG, GIF and WebP clips become a single PNG frame. Clips are size-limited (64 MiB input; additional image dimension and memory limits apply). If the browser supplies just an HTTPS image link, Shelf asks before contacting that host. Downloads use Windows HTTPS without redirects, cookies or automatic authentication. Other links can be collected as text.
 - No clipboard history, uploads or telemetry. The automatic target watches Windows drag and capture signals, not file contents. Some sources do not expose these signals; use **Float shelf** or paste instead. Run both apps at the same privilege level. Destinations must accept standard Windows `CF_HDROP` files. A browser that withholds image data may require **Copy image** or saving a file first.
 
+## App updates
+
+**App updates > Check for updates** compares this copy with the latest stable release on GitHub.
+Turn on **Check automatically** for daily checks while the app is open and an in-app notice for each new version.
+Checks are optional and off by default. They request only this app's public release address, never upload
+your files or install anything. Check preferences and results are saved locally.
+
 ## Worksets and offline guide
 
 Open **Worksets** from the sidebar or press **Ctrl+Alt+J**. Search page names,
