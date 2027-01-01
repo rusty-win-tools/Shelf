@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Windows.ApplicationModel.DataTransfer;
@@ -89,12 +90,19 @@ public sealed partial class MainWindow
 
     private Window CreateTarget()
     {
-        var row = Row(new FontIcon { Glyph = "\uE7C3", FontSize = 24 },
+        var icon = RustyUi.Inset(new FontIcon { Glyph = "\uE7C3", FontSize = 20 });
+        icon.Padding = new Thickness(9);
+        icon.VerticalAlignment = VerticalAlignment.Center;
+        var row = Row(icon,
             new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center, Children = { targetName, targetHint } },
             new FontIcon { Glyph = "\uE710", FontSize = 16 });
         var content = Card(row);
+        content.RequestedTheme = Root.ActualTheme;
+        Root.ActualThemeChanged += (_, _) => content.RequestedTheme = Root.ActualTheme;
+        content.Padding = new Thickness(12, 8, 12, 8);
         content.BorderThickness = new Thickness(2);
         content.BorderBrush = (Brush)Application.Current.Resources["PreviewAccent"];
+        AutomationProperties.SetName(content, "Drop to collect a copy on the active shelf");
         AcceptDrops(content, true);
         var window = new Window { Title = "Drop on Shelf", Content = content, ExtendsContentIntoTitleBar = true };
         var presenter = OverlappedPresenter.Create();

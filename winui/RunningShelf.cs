@@ -103,7 +103,7 @@ public sealed partial class MainWindow
         var prompt = new ContentDialog
         {
             XamlRoot = Root.XamlRoot, RequestedTheme = Root.RequestedTheme, Title = "Another Shelf window is open",
-            Content = $"Offer these {inputs.Length} paths to the first Shelf preview for review, or add them to {shelfName} here?",
+            Content = $"Offer these {inputs.Length} paths to the first Shelf window for review, or add them to {shelfName} here?",
             PrimaryButtonText = "Offer to open window", SecondaryButtonText = "Add here",
             CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Close
         };

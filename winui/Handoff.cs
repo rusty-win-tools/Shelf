@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Storage;
@@ -219,12 +220,9 @@ public sealed partial class MainWindow
         var review = await CallAsync(new { op = "reviewFit", id, paths = selected });
         string exe = review.GetProperty("exe").GetString()!;
         var paths = review.GetProperty("paths").Deserialize<string[]>()!;
-        var panel = new StackPanel { Spacing = 10, Children =
-        {
-            Paragraph($"Only continue if you trust this local installation:\n{exe}"),
-            Heading($"{paths.Length} individual files"), Paragraph(string.Join(Environment.NewLine, paths)),
-            Paragraph("Fit will receive these file paths. Nothing is removed from the shelf.")
-        } };
+        var panel = Section(Paragraph("Only continue if you trust this local installation:"), RustyUi.Inset(Paragraph(exe)),
+            Heading($"{paths.Length:N0} individual files"), ReviewPaths(paths),
+            Paragraph("Fit will receive these file paths. Nothing is removed from the shelf."));
         if (!await Prompt("Open with Rusty Fit?", panel, "Open Fit")) return;
         await CallAsync(new { op = "openFit", id, paths, exe, confirmed = true });
         Notify("Sent to Fit. Shelf unchanged.");
@@ -263,6 +261,13 @@ public sealed partial class MainWindow
         };
     }
 
+    private static Border ReviewPaths(string[] paths)
+    {
+        var scroll = new ScrollViewer { Content = Paragraph(string.Join(Environment.NewLine, paths)), MaxHeight = 125 };
+        AutomationProperties.SetName(scroll, "Source paths");
+        return RustyUi.Inset(scroll);
+    }
+
     private async Task Transfer(bool zip)
     {
         if (transferring) throw new InvalidOperationException("A transfer is already running.");
@@ -274,15 +279,16 @@ public sealed partial class MainWindow
         {
             if (await OpenFolderAsync() is { } folder) destination.Text = folder;
         });
+        browse.VerticalAlignment = VerticalAlignment.Bottom;
+        destination.TextChanged += (_, _) => ToolTipService.SetToolTip(destination, destination.Text);
         var name = new TextBox { Header = "New archive name", Text = "Shelf.zip" };
-        var panel = new StackPanel { Spacing = 10, Children =
-        {
-            Heading($"Review {paths.Length} source items"), new ScrollViewer { Content = Paragraph(string.Join(Environment.NewLine, paths)), MaxHeight = 125 },
-            destination, browse
-        } };
+        var count = Caption($"{chosen.Count(item => item.Folder):N0} folders · {chosen.Where(item => !item.Folder).Sum(item => (decimal)item.Bytes):N0} bytes excluding folder contents");
+        count.TextWrapping = TextWrapping.Wrap;
+        var panel = Section(Heading($"Review {paths.Length:N0} source items"), count, ReviewPaths(paths), WithAction(destination, browse));
         if (recent.Count > 0)
         {
             var suggestions = new ComboBox { ItemsSource = recent.ToArray(), PlaceholderText = "Recent destinations", HorizontalAlignment = HorizontalAlignment.Stretch };
+            AutomationProperties.SetName(suggestions, "Recent destinations");
             suggestions.SelectionChanged += (_, _) => { if (suggestions.SelectedItem is string path) destination.Text = path; };
             panel.Children.Add(suggestions);
         }

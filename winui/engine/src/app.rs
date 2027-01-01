@@ -209,7 +209,7 @@ impl Engine {
     }
 
     fn save_behavior(&mut self, auto_target: bool, auto_clear: bool) -> Result<()> {
-        let dir = self.profile.as_ref().context("No preview profile")?;
+        let dir = self.profile.as_ref().context("No Shelf profile")?;
         model::inspect(dir)?;
         let mut file = tempfile::NamedTempFile::new_in(dir)?;
         serde_json::to_writer(
@@ -264,7 +264,7 @@ impl Engine {
     }
 
     fn save_destinations(&self, save: bool) -> Result<()> {
-        let dir = self.profile.as_deref().context("No preview profile")?;
+        let dir = self.profile.as_deref().context("No Shelf profile")?;
         model::inspect(dir)?;
         let path = dir.join("destinations.json");
         if save {
@@ -283,7 +283,7 @@ impl Engine {
         let dir = self
             .profile
             .as_ref()
-            .context("No preview profile")?
+            .context("No Shelf profile")?
             .join("Clips");
         fs::create_dir_all(&dir)?;
         ensure!(model::inspect(&dir)?.is_dir(), "Invalid clips folder");

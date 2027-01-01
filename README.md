@@ -1,5 +1,10 @@
 <p align="center"><img src="docs/images/banner.svg" width="100%" alt="Rusty Shelf: Collect and drag files, pictures and text between applications"></p>
 <h1 align="center"><img src="docs/images/icon.svg" width="40" height="40" align="middle" alt=""> Rusty Shelf</h1>
+<p align="center">
+  <a href="https://github.com/rusty-win-tools/Shelf/actions/workflows/windows.yml"><img src="https://github.com/rusty-win-tools/Shelf/actions/workflows/windows.yml/badge.svg?branch=main" alt="Windows CI and release"></a>
+  <a href="https://github.com/rusty-win-tools/Shelf/actions/workflows/security.yml"><img src="https://github.com/rusty-win-tools/Shelf/actions/workflows/security.yml/badge.svg?branch=main" alt="Repository security"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
+</p>
 <p align="center"><a href="#windows-downloads">Install</a> &middot; <a href="#a-quick-handoff">A quick handoff</a> &middot; <a href="#shortcuts">Shortcuts</a> &middot; <a href="#safety-privacy-and-limits">Privacy</a> &middot; <a href="#build">Build</a> &middot; <a href="https://github.com/rusty-win-tools/Shelf/blob/main/docs/images/icon.ico?raw=true">Windows icon</a></p>
 
 Collect files from several folders, browser images and snippets of text. Drag the whole set into Explorer or an email draft, or save a ZIP. Shelf is a native Windows desktop app, not a sync service.
@@ -14,12 +19,12 @@ Choose the download that matches **Settings > System > About > System type**. No
 | Windows on Arm (ARM64) | [Install ARM64](https://github.com/rusty-win-tools/Shelf/releases/latest/download/Shelf-windows-arm64.msi) | [ARM64 ZIP](https://github.com/rusty-win-tools/Shelf/releases/latest/download/Shelf-windows-arm64.zip) |
 
 - **Installer:** Close the app before updating. Run the MSI, then open **Rusty Shelf** from Start. It installs for your account only. Uninstall in **Settings > Apps** without removing your data or portable copies.
-- **Portable:** Extract the ZIP to a folder and run `Shelf.exe`. No setup is required.
+- **Portable:** Extract the **entire ZIP** into a new folder and run `Shelf.exe`. Keep `rusty-shelf-engine.exe`, the runtime, resources and subfolders together.
 
-The [latest release](https://github.com/rusty-win-tools/Shelf/releases/latest) includes standalone executables and checksums.
-To verify an MSI, ZIP or EXE, open PowerShell in your download folder and run
-`Get-FileHash .\Shelf-windows-x64.msi -Algorithm SHA256`, replacing the filename with yours.
-Compare the hash with the entry for that filename in `SHA256SUMS.txt` from the same release.
+Both formats contain the WinUI 3 app, its local Rust engine, .NET and the Windows App SDK.
+`Shelf.exe` alone is not a portable copy. To check the download in PowerShell, run
+`Get-FileHash .\Shelf-windows-x64.msi -Algorithm SHA256`, replacing the filename with your MSI or ZIP.
+Compare the hash with the entry in [SHA256SUMS.txt](https://github.com/rusty-win-tools/Shelf/releases/latest/download/SHA256SUMS.txt) from the same release.
 
 Requires Windows 10 or 11.
 
@@ -36,7 +41,7 @@ Shelf accepts file paths as separate command-line arguments, including from Rust
 .\Shelf.exe ".\Project notes.txt" ".\Photos\東京.png"
 ```
 
-If installed, **Fit** launches `%LOCALAPPDATA%\Rusty\apps\Fit\Fit.exe` or `Fit.exe` beside Shelf, passing individual file paths without a shell. Select files, not folders. Use **Settings → Check again** after installing Fit.
+**Fit** looks for the WinUI Hub copy under `%LOCALAPPDATA%\Rusty\Hub.WinUI\Rusty\apps`, a neighboring Hub install, the classic Hub copy, or `Fit.exe` beside Shelf. It passes individual file paths without a shell. Select files, not folders. Use **Settings → Check again** after installing Fit.
 
 ## Leave instructions on a shelf
 
@@ -50,7 +55,7 @@ Notes stay with their shelf through switches, renames and removal of items, even
 2. Choose **Browse…** or select a recent folder. **Review source items** shows the paths captured when you opened the dialog. Check the destination, then choose **Copy here**. Browsing and selecting alone never copy anything.
 3. Shelf makes new copies in the background. Existing names get a number, such as `Report (2).txt`; folders are copied recursively, never merged. Neither originals nor shelf items are removed, even with auto-clear enabled. Use **Cancel** in the status bar to stop between files.
 
-Suggestions show up to eight folders, most recent first, and count **completed** folder copies and ZIP exports, not individual files. Failed or canceled transfers, clipboard copies and external drags don’t count. Folder paths are not checked until you copy. Suggestions are session-only by default. Opt into **Settings → Destination suggestions → Keep folder suggestions between sessions** to store paths and counts locally in `%LOCALAPPDATA%\Shelf\destinations.json`. Disable it to clear the saved list, or **Clear suggestions** to forget both current and saved entries. Neither action touches the folders.
+Suggestions show up to eight folders, most recent first, and count **completed** folder copies and ZIP exports, not individual files. Failed or canceled transfers, clipboard copies and external drags don’t count. Folder paths are not checked until you copy. Suggestions are session-only by default. Opt into **Settings → Destination suggestions → Keep folder suggestions between sessions** to store paths and counts locally in `%LOCALAPPDATA%\Rusty\Shelf.WinUI\destinations.json`. Disable it to clear the saved list, or **Clear suggestions** to forget both current and saved entries. Neither action touches the folders.
 
 ## Shortcuts
 
@@ -69,7 +74,7 @@ Suggestions show up to eight folders, most recent first, and count **completed**
 
 - **Originals never move or get deleted by Shelf.** File and folder references point to their current contents. Unavailable paths are marked; restore or deselect them before sending. A second copy of the same path is ignored on that shelf. Removing or clearing items affects only shelf references.
 - **Auto-clear is off by default.** It removes only the sent references when Windows OLE reports an accepted **copy** drop. A canceled, rejected or failed drag, clipboard or folder copy, ZIP export or Fit launch never clears the shelf. Acceptance is not proof that a receiving app finished its own work.
-- Shelf names and lists last only for this session. Clipboard text and image data become real UTF-8 `.txt` and `.png` files in `%LOCALAPPDATA%\Shelf\Clips`. These remain on disk so other apps can finish reading them. Use **Settings → Open clips folder** to manage them yourself. Appearance, behavior and session lock files are under `%LOCALAPPDATA%\Shelf`.
+- Shelf names and lists last only for this session. Clipboard text and image data become real UTF-8 `.txt` and `.png` files in `%LOCALAPPDATA%\Rusty\Shelf.WinUI\Clips`. These remain on disk so other apps can finish reading them. Use **Settings → Open clips folder** to manage them yourself. Appearance, behavior and session lock files are under `%LOCALAPPDATA%\Rusty\Shelf.WinUI`.
 - ZIP export streams files in the background. It retains folder structure and empty folders, suffixes colliding names, refuses links, junctions and reparse points, and never replaces an existing file. Choose a destination outside the source folders. Cancellation or failure does not publish a partial ZIP. Explorer and email clients handle their own filename conflicts.
 - Folder copies use the same source checks as ZIP export. Choose an existing, writable folder outside the source folders. Copies are prepared in a staging folder at the destination, then published one top-level item at a time. If publication is interrupted, already completed items stay and Shelf reports how many were copied. An unavailable recent folder can be replaced with **Browse…**.
 - Supported image sources include PNG/JPEG clipboard formats, Windows bitmaps, a virtual browser image file, and inline image data. BMP, PNG, JPEG, GIF and WebP clips become a single PNG frame. Clips are size-limited (64 MiB input; additional image dimension and memory limits apply). If the browser supplies just an HTTPS image link, Shelf asks before contacting that host. Downloads use Windows HTTPS without redirects, cookies or automatic authentication. Other links can be collected as text.
@@ -91,22 +96,27 @@ or unsaved changes. Review the list and use **Open inputs in this view** to send
 it through the normal drop handler. Existing format and item limits still apply.
 Removing a workset never removes source files.
 
-## WinUI 3 preview
+## WinUI 3 and local builds
 
-The optional WinUI 3 interface uses a local Rust engine. It stores its own settings
-and Worksets under `%LOCALAPPDATA%\Rusty\Shelf.WinUI`. The release downloads
-still use the original interface; some features and shortcuts differ.
+The Windows downloads use WinUI 3 and a local Rust engine. Settings and
+Worksets live in `%LOCALAPPDATA%\Rusty\Shelf.WinUI`, separate from the classic app.
 
-From the repository root, with the .NET 10 SDK, Windows App Runtime 2, stable Rust
+For a framework-dependent build, use the .NET 10 SDK, Windows App Runtime 2, stable Rust
 for MSVC, Visual C++ tools and the Windows SDK:
 
 ```powershell
-dotnet build .\winui\RustyShelf.csproj -c Release -r win-x64
+dotnet build .\winui\RustyShelf.csproj -c Release -r win-x64 -p:Platform=x64
 cargo test --locked --release --manifest-path .\winui\engine\Cargo.toml
 ```
 
-Open `RustyShelf.exe` in the build output. Keep `rusty-shelf-engine.exe` and
+Open `Shelf.exe` in the build output. Keep `rusty-shelf-engine.exe` and
 the other output files beside it. Press **Ctrl+Alt+J** for Worksets and help.
+
+For a self-contained build, run `.\release.ps1` from the repository root.
+It checks the Rust engine, publishes the WinUI project and verifies the ZIP
+under `dist`. The root Cargo project also contains the classic interface.
+GitHub Actions builds x64 and ARM64, checks the installers against the ZIPs,
+and publishes both formats and checksums only for the PR merge at the tip of `main`.
 
 ## Build
 
@@ -122,7 +132,7 @@ Use `.\release.ps1 -Architecture arm64` with the corresponding Rust target and M
 
 ### Build the Windows installer
 
-From the repository root in PowerShell 7.3 or later, with the .NET 8 SDK or newer:
+From the repository root in PowerShell 7.3 or later, with the .NET 10 SDK:
 
 ```powershell
 .\release.ps1 -Architecture x64
@@ -130,5 +140,5 @@ From the repository root in PowerShell 7.3 or later, with the .NET 8 SDK or newe
 ```
 
 Use `arm64` in both commands for Windows on Arm. The installer script restores WiX 5.0.2
-in a temporary folder and checks the packaged executable against the ZIP before writing
+in a temporary folder and checks every installed file against the ZIP before writing
 the MSI to `dist`.

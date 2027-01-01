@@ -20,16 +20,20 @@ public sealed partial class MainWindow
     private sealed record DragBatch(long Id, Entry[] Items);
 
     private readonly ListView items = new() { SelectionMode = ListViewSelectionMode.Extended };
-    private readonly ComboBox selector = new() { MinWidth = 160 };
+    private readonly ComboBox selector = new() { HorizontalAlignment = HorizontalAlignment.Stretch };
     private readonly TextBlock note = Caption("");
-    private readonly TextBlock empty = Caption("Drop files, folders, pictures or text here");
-    private readonly TextBlock summary = Label("Your stack");
-    private readonly TextBlock progress = Caption("");
+    private readonly Border empty = RustyUi.Empty("\uE7C3", "Drop files, folders, pictures or text here",
+        "Paste with Ctrl+V or add local items. Drag the stack to send a copy without moving the originals.");
+    private readonly Border listCard = new() { Style = StyleFor("Card"), Padding = new Thickness(6) };
+    private readonly Border stack = new() { Style = StyleFor("Inset"), Padding = new Thickness(12, 8, 12, 8) };
+    private readonly TextBlock summary = Heading("");
+    private readonly TextBlock sizeSummary = Caption("");
+    private readonly TextBlock progress = RustyUi.Cell("", muted: true);
     private readonly ProgressBar loading = new() { IsIndeterminate = true, Visibility = Visibility.Collapsed };
-    private readonly ToggleSwitch autoClear = new() { Header = "Clear sent references after an accepted copy drop" };
-    private readonly ToggleSwitch autoTarget = new() { Header = "Show a drop target near the pointer during a drag" };
-    private readonly ToggleSwitch saveRecent = new() { Header = "Keep destination suggestions between sessions" };
+    private readonly ToggleSwitch autoClear = new(), autoTarget = new(), saveRecent = new();
     private readonly ListView recentList = new() { SelectionMode = ListViewSelectionMode.None, MaxHeight = 240 };
+    private readonly TextBlock noRecent = Caption("No completed transfers yet.");
+    private readonly TextBlock activeName = Heading("");
     private readonly List<string> recent = [];
     private readonly StackPanel status = new() { Spacing = 6, Visibility = Visibility.Collapsed };
     private readonly Button stopTransfer = new() { Content = "Cancel" };
@@ -37,11 +41,14 @@ public sealed partial class MainWindow
     private readonly TextBlock fitStatus = Paragraph("");
     private readonly Button fitAction = new() { Content = "Open with Fit…", Visibility = Visibility.Collapsed };
     private readonly Button zipReveal = new() { Content = "Show last ZIP", Visibility = Visibility.Collapsed };
-    private readonly Button compactCommands = new() { Content = "•••", Visibility = Visibility.Collapsed };
+    private readonly Button compactCommands = IconButton("\uE712", "More shelf actions");
     private readonly Button removeButton = new();
     private readonly Dictionary<long, HashSet<string>> selections = [];
-    private readonly StackPanel mainCommands = new() { Orientation = Orientation.Horizontal, Spacing = 8 };
-    private readonly StackPanel shelfCommands = Line();
+    private readonly Panel mainCommands = RustyUi.Toolbar();
+    private readonly Panel shelfCommands = RustyUi.Toolbar();
+    private readonly Panel sendCommands = RustyUi.Toolbar();
+    private readonly Panel extraCommands = RustyUi.Toolbar();
+    private readonly Panel floatingCollect = RustyUi.Toolbar();
     private long shelf;
     private string shelfName = "", shelfNote = "";
     private bool dirty, updating, transferring, floating;
@@ -53,24 +60,18 @@ public sealed partial class MainWindow
 
     private static TextBlock Paragraph(string text) => new() { Text = text, IsTextSelectionEnabled = true, TextWrapping = TextWrapping.Wrap };
 
-    private static StackPanel Line(params FrameworkElement[] controls)
+    private static StackPanel Section(params FrameworkElement[] controls)
     {
-        var line = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-        foreach (var item in controls) line.Children.Add(item);
-        return line;
+        var panel = new StackPanel { Spacing = 8 };
+        foreach (var item in controls) panel.Children.Add(item);
+        return panel;
     }
 
-    private static ScrollViewer ScrollLine(params FrameworkElement[] controls) => new()
+    private static Grid WithAction(FrameworkElement field, FrameworkElement action)
     {
-        Content = Line(controls), HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollMode = ScrollMode.Enabled,
-        VerticalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled
-    };
-
-    private static void AddRow(Grid grid, FrameworkElement item, bool fill = false)
-    {
-        Grid.SetRow(item, grid.RowDefinitions.Count);
-        grid.RowDefinitions.Add(new RowDefinition { Height = fill ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
-        grid.Children.Add(item);
+        var line = RustyUi.Cells((field, 1), (action, 1));
+        line.ColumnDefinitions[1].Width = GridLength.Auto;
+        return line;
     }
 
     private void BuildPages()
@@ -90,64 +91,13 @@ public sealed partial class MainWindow
         AutomationProperties.SetName(selector, "Active shelf");
         AutomationProperties.SetName(items, "Shelf references");
         AutomationProperties.SetName(recentList, "Recent destinations");
-        AutomationProperties.SetName(compactCommands, "Shelf actions");
         selector.SelectionChanged += async (_, _) =>
         {
             if (!updating && selector.SelectedItem is ComboBoxItem { Tag: long id } && id != shelf)
                 await GuardAsync(() => Change(new { op = "switch", id }));
         };
-        var grid = new Grid { RowSpacing = 8 };
-        shelfCommands.Children.Add(ActionButton("New shelf", () => NameShelf(false)));
-        shelfCommands.Children.Add(ActionButton("Rename", () => NameShelf(true)));
-        AddRow(grid, ScrollLine(selector, shelfCommands, ActionButton("Note…", EditNote)));
-        AddRow(grid, note);
-        var stack = Card(Row(new FontIcon { Glyph = "\uE7C3" }, summary, Caption("Drag to send a copy")));
-        stack.Padding = new Thickness(14, 10, 14, 10);
-        HookDrag(stack, null);
-        AutomationProperties.SetName(stack, "Drag selected references, or the entire shelf if none selected");
-        AddRow(grid, stack);
-        imageReview.Click += async (_, _) => await GuardAsync(ReviewImage);
-        AddRow(grid, imageReview);
-        AddRow(grid, loading);
-        empty.HorizontalAlignment = HorizontalAlignment.Center;
-        empty.VerticalAlignment = VerticalAlignment.Center;
-        empty.IsHitTestVisible = false;
-        items.SelectionChanged += (_, _) =>
-        {
-            if (updating) return;
-            selections[shelf] = items.SelectedItems.Cast<ListViewItem>().Select(x => ((Entry)x.Tag).Path).ToHashSet();
-            Summary();
-        };
-        AddRow(grid, Card(new Grid { Children = { items, empty } }), true);
-        removeButton.Click += async (_, _) => await GuardAsync(() => Forget(true));
-        fitAction.Click += async (_, _) => await GuardAsync(OpenFit);
-        zipReveal.Click += async (_, _) => await GuardAsync(ShowZip);
-        AddRow(grid, ScrollLine(ActionButton("Copy files", CopyFiles, true), ActionButton("Copy to folder…", () => Transfer(false)),
-            ActionButton("Export ZIP…", () => Transfer(true)), zipReveal, fitAction, ActionButton("Text clip…", NewText),
-            removeButton, ActionButton("Refresh", Refresh)));
-        stopTransfer.Click += async (_, _) => await GuardAsync(Cancel);
-        status.Children.Add(Row(new ProgressRing { Width = 20, Height = 20, IsActive = true }, progress, stopTransfer));
-        AddRow(grid, status);
-        mainCommands.Children.Add(ActionButton("Files", PickFiles));
-        mainCommands.Children.Add(ActionButton("Folder", PickFolder));
-        mainCommands.Children.Add(ActionButton("Paste", Paste));
-        floatButton.Click += async (_, _) => await GuardAsync(Float);
-        compactCommands.Flyout = CompactMenu();
-        AddPage("Shelf", "\uE8B7", grid, Refresh, Line(mainCommands, compactCommands, floatButton));
-        var settings = new StackPanel { Spacing = 12, Children =
-        {
-            Heading("Floating drop target"), autoTarget,
-            Paragraph("While Shelf is open, including when minimized, listen for Windows drag signals. Drop on the target to show the floating shelf. Only dropped data is read. Some apps don’t publish drag signals."),
-            Heading("Sending items"), autoClear,
-            Paragraph("Only a successful Windows copy drop removes sent references. Clipboard copies, ZIP and folder copies never clear the shelf. Originals are never moved or deleted."),
-            Heading("Rusty Fit"), fitStatus, ActionButton("Check again", () => Change(new { op = "checkFit" })),
-            Heading("Destination suggestions"), saveRecent, recentList, ActionButton("Clear suggestions", ClearRecent),
-            Heading("Local clips"), Paragraph("Pasted pictures and text are saved as PNG and UTF-8 files. They remain after closing so recipients can finish reading. For an HTTPS image link, review the address before choosing Download or Keep link. No automatic downloads."),
-            ActionButton("Open clips folder", OpenClips),
-            Heading("Manage shelves"), Paragraph("Names, notes and references are session-only. Notes are not sent with the stack. A second Shelf preview can offer a reviewed selection to the first window for approval."),
-            ActionButton("Delete active shelf…", DeleteShelf)
-        } };
-        AddPage("Settings", "\uE713", Card(new ScrollViewer { Content = settings }));
+        AddPage("Shelf", "\uE8B7", BuildShelf(), Refresh, mainCommands);
+        AddPage("Settings", "\uE713", Settings());
         WatchSetting(autoTarget, "autoTarget");
         WatchSetting(autoClear, "autoClear");
         WatchSetting(saveRecent, "saveRecent");
@@ -178,26 +128,131 @@ public sealed partial class MainWindow
         Shortcut(VirtualKey.Escape, () => { if (outgoing == null) items.SelectedItems.Clear(); return Task.CompletedTask; }, VirtualKeyModifiers.None);
     }
 
+    private ScrollViewer BuildShelf()
+    {
+        mainCommands.Children.Add(ActionButton("Add files", PickFiles, true));
+        mainCommands.Children.Add(ActionButton("Add folders", PickFolder));
+        mainCommands.Children.Add(ActionButton("Paste", Paste));
+        mainCommands.Children.Add(ActionButton("Text clip…", NewText));
+        floatButton.Click += async (_, _) => await GuardAsync(Float);
+        ToolTipService.SetToolTip(floatButton, "Toggle floating shelf (Ctrl+M)");
+        compactCommands.Flyout = CompactMenu();
+        compactCommands.Visibility = Visibility.Collapsed;
+        shelfCommands.Children.Add(ActionButton("New shelf", () => NameShelf(false)));
+        shelfCommands.Children.Add(ActionButton("Rename", () => NameShelf(true)));
+        var switcher = WithAction(selector, RustyUi.Toolbar(shelfCommands, ActionButton("Note…", EditNote), compactCommands, floatButton));
+        summary.FontSize = 14;
+        var scope = Section(summary, sizeSummary);
+        scope.Spacing = 2;
+        stack.Child = Row(new FontIcon { Glyph = "\uE7C3" }, scope, RustyUi.Cell("Drag to copy", muted: true));
+        HookDrag(stack, null);
+        imageReview.Click += async (_, _) => await GuardAsync(ReviewImage);
+        var header = Section(switcher, note, stack, imageReview);
+
+        loading.VerticalAlignment = VerticalAlignment.Top;
+        listCard.Child = items;
+        items.Header = ReferenceHeader();
+        empty.IsHitTestVisible = false;
+        items.SelectionChanged += (_, _) =>
+        {
+            if (updating) return;
+            selections[shelf] = items.SelectedItems.Cast<ListViewItem>().Select(x => ((Entry)x.Tag).Path).ToHashSet();
+            Summary();
+        };
+        removeButton.Click += async (_, _) => await GuardAsync(() => Forget(true));
+        fitAction.Click += async (_, _) => await GuardAsync(OpenFit);
+        zipReveal.Click += async (_, _) => await GuardAsync(ShowZip);
+        sendCommands.Children.Add(ActionButton("Copy files", CopyFiles, true));
+        sendCommands.Children.Add(ActionButton("Copy to folder…", () => Transfer(false)));
+        sendCommands.Children.Add(ActionButton("Export ZIP…", () => Transfer(true)));
+        extraCommands.Children.Add(zipReveal);
+        extraCommands.Children.Add(fitAction);
+        extraCommands.Children.Add(removeButton);
+        var refresh = IconButton("\uE72C", "Refresh availability (F5)");
+        refresh.Click += async (_, _) => await GuardAsync(Refresh);
+        extraCommands.Children.Add(refresh);
+        floatingCollect.Children.Add(ActionButton("Add files", PickFiles));
+        floatingCollect.Children.Add(ActionButton("Paste", Paste));
+        floatingCollect.Children.Add(ActionButton("Text clip…", NewText));
+        stopTransfer.Click += async (_, _) => await GuardAsync(Cancel);
+        status.Children.Add(Row(new ProgressRing { Width = 20, Height = 20, IsActive = true }, progress, stopTransfer));
+        var footer = Section(status, RustyUi.Toolbar(sendCommands, extraCommands, floatingCollect));
+        var references = new Grid { Children = { listCard, empty, loading } };
+        var grid = new Grid { RowSpacing = 8, Children = { header, references, footer } };
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        grid.RowDefinitions.Add(new RowDefinition());
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        Grid.SetRow(references, 1);
+        Grid.SetRow(footer, 2);
+        var viewport = new ScrollViewer { Content = grid };
+        void Fit() => grid.Height = Math.Max(viewport.ActualHeight, header.ActualHeight + footer.ActualHeight + 146);
+        viewport.SizeChanged += (_, _) => Fit();
+        header.SizeChanged += (_, _) => Fit();
+        footer.SizeChanged += (_, _) => Fit();
+        Summary();
+        return viewport;
+    }
+
+    private ScrollViewer Settings()
+    {
+        static Grid Setting(string name, ToggleSwitch toggle)
+        {
+            var heading = Heading(name);
+            heading.TextWrapping = TextWrapping.Wrap;
+            toggle.MinWidth = 0;
+            AutomationProperties.SetName(toggle, name);
+            return WithAction(heading, toggle);
+        }
+        var target = Card(Section(Setting("Floating drop target", autoTarget),
+            Paragraph("Show a target near the pointer while Shelf is running, even when minimized. Drop to open the floating shelf. Only dropped data is read. Some apps don’t publish drag signals.")));
+        var sending = Card(Section(Setting("Clear after a copy drop", autoClear),
+            Paragraph("Remove sent references only after a successful Windows copy drop. Clipboard, ZIP and folder copies never clear the shelf. Originals are never moved or deleted.")));
+        var fit = Card(Section(Heading("Rusty Fit"), fitStatus, ActionButton("Check again", () => Change(new { op = "checkFit" }))));
+        var destinations = Card(Section(Setting("Remember destinations", saveRecent),
+            Paragraph("Keep destination suggestions between sessions."), recentList, noRecent, ActionButton("Clear suggestions", ClearRecent)));
+        var clips = Card(Section(Heading("Local clips"),
+            Paragraph("Pasted pictures and text are saved as PNG and UTF-8 files. They remain after closing so recipients can finish reading. Review HTTPS image links before choosing Download or Keep link. No automatic downloads."),
+            ActionButton("Open clips folder", OpenClips)));
+        var manage = Card(Section(activeName,
+            Paragraph("Names, notes and references last for this session only. Notes are not sent with the stack. A second Shelf window can offer a reviewed selection to the first window for approval."),
+            ActionButton("Delete active shelf…", DeleteShelf)));
+        return new ScrollViewer { Content = RustyUi.Pair(Section(target, sending, fit), Section(destinations, clips, manage), 680) };
+    }
+
     private MenuFlyout CompactMenu()
     {
         var menu = new MenuFlyout();
-        void Add(string label, Func<Task> action)
+        MenuFlyoutItem Add(string label, Func<Task> action)
         {
             var item = new MenuFlyoutItem { Text = label };
             item.Click += async (_, _) => await GuardAsync(action);
             menu.Items.Add(item);
+            return item;
         }
         Add("Add files…", PickFiles);
         Add("Add folders…", PickFolder);
         Add("Paste", Paste);
+        Add("Text clip…", NewText);
+        menu.Items.Add(new MenuFlyoutSeparator());
         Add("New shelf…", () => NameShelf(false));
         Add("Rename shelf…", () => NameShelf(true));
         Add("Shelf note…", EditNote);
-        Add("Copy to folder…", () => Transfer(false));
-        Add("Export ZIP…", () => Transfer(true));
-        Add("Open with Fit…", OpenFit);
-        Add("Remove items…", () => Forget(true));
+        menu.Items.Add(new MenuFlyoutSeparator());
+        var copy = Add("Copy to folder…", () => Transfer(false));
+        var zip = Add("Export ZIP…", () => Transfer(true));
+        var reveal = Add("Show last ZIP", ShowZip);
+        var fit = Add("Open with Fit…", OpenFit);
+        var remove = Add("Remove items…", () => Forget(true));
+        Add("Refresh availability", Refresh);
         Add("Manage shelves", Float);
+        menu.Opening += (_, _) =>
+        {
+            copy.IsEnabled = zip.IsEnabled = remove.IsEnabled = items.Items.Count > 0;
+            remove.Text = removeButton.Content.ToString();
+            reveal.Visibility = zipReveal.Visibility;
+            fit.Visibility = fitAction.Visibility;
+            fit.IsEnabled = fitAction.IsEnabled;
+        };
         return menu;
     }
 
@@ -246,6 +301,9 @@ public sealed partial class MainWindow
             shelf = state.GetProperty("id").GetInt64();
             shelfName = state.GetProperty("name").GetString()!;
             shelfNote = state.GetProperty("note").GetString()!;
+            activeName.Text = $"Active shelf · {shelfName}";
+            ToolTipService.SetToolTip(activeName, shelfName);
+            ToolTipService.SetToolTip(selector, shelfName);
             note.Text = shelfNote.Split('\r', '\n')[0];
             note.Visibility = ShowIf(shelfNote.Length > 0);
             ToolTipService.SetToolTip(note, shelfNote);
@@ -254,6 +312,7 @@ public sealed partial class MainWindow
             {
                 long id = data.GetProperty("id").GetInt64();
                 var choice = new ComboBoxItem { Tag = id, Content = $"{data.GetProperty("name")}  ·  {data.GetProperty("count")}" };
+                ToolTipService.SetToolTip(choice, choice.Content);
                 selector.Items.Add(choice);
                 if (id == shelf) selector.SelectedItem = choice;
             }
@@ -266,7 +325,7 @@ public sealed partial class MainWindow
                 selections.Remove(shelf);
             string? fit = state.GetProperty("fit").GetString();
             fitAction.Visibility = ShowIf(fit != null);
-            fitStatus.Text = fit == null ? "Fit not found. Install it in its standard location or place Fit.exe beside the Shelf preview." :
+            fitStatus.Text = fit == null ? "Fit not found. Install it in its standard location or place Fit.exe beside Shelf." :
                 $"Use Open with Fit to send a reviewed selection of individual files.\n{fit}";
             UpdateZip(state);
             items.Items.Clear();
@@ -274,7 +333,6 @@ public sealed partial class MainWindow
             if (selections.TryGetValue(shelf, out var marks))
                 foreach (ListViewItem item in items.Items)
                     if (marks.Contains(((Entry)item.Tag).Path)) items.SelectedItems.Add(item);
-            empty.Visibility = ShowIf(items.Items.Count == 0);
             autoClear.IsOn = state.GetProperty("autoClear").GetBoolean();
             autoTarget.IsOn = state.GetProperty("autoTarget").GetBoolean();
             UpdateDropTarget();
@@ -287,15 +345,28 @@ public sealed partial class MainWindow
 
     private void Recent(JsonElement data)
     {
+        static Grid Destination(string path, string total, bool header = false)
+        {
+            var row = RustyUi.Cells((RustyUi.Cell(path, muted: header), 1), (RustyUi.Cell(total, numeric: true, muted: header), 1));
+            row.ColumnDefinitions[1].Width = new GridLength(82);
+            row.Padding = new Thickness(4, 5, 12, 5);
+            return row;
+        }
         recent.Clear();
         recentList.Items.Clear();
+        recentList.Header = Destination("Destination", "Completed", true);
         foreach (var row in data.EnumerateArray())
         {
             string path = row[0].GetString()!;
             recent.Add(path);
-            recentList.Items.Add($"{row[1]} completed  ·  {path}");
+            string total = row[1].GetUInt64().ToString("N0");
+            var item = new ListViewItem { Style = StyleFor("ResultItem"), Padding = new Thickness(0), Content = Destination(path, total) };
+            AutomationProperties.SetName(item, $"{path}, {total} completed transfers");
+            ToolTipService.SetToolTip(item, path);
+            recentList.Items.Add(item);
         }
-        if (recent.Count == 0) recentList.Items.Add("No completed transfers yet.");
+        recentList.Visibility = ShowIf(recent.Count > 0);
+        noRecent.Visibility = ShowIf(recent.Count == 0);
     }
 
     private void Summary()
@@ -303,12 +374,43 @@ public sealed partial class MainWindow
         int selected = items.SelectedItems.Count;
         var entries = (selected == 0 ? items.Items.Cast<ListViewItem>() : items.SelectedItems.Cast<ListViewItem>()).Select(x => (Entry)x.Tag).ToArray();
         int unavailable = entries.Count(x => x.Error != null);
-        string scope = selected == 0 ? $"{items.Items.Count} items · entire stack" : $"{selected} of {items.Items.Count} selected";
-        summary.Text = unavailable > 0 ? $"{scope} · {unavailable} unavailable" : scope;
-        ToolTipService.SetToolTip(summary, $"{entries.Count(x => x.Folder)} folders · {entries.Where(x => !x.Folder).Sum(x => (decimal)x.Bytes):N0} bytes excluding folder contents");
+        string scope = selected == 0 ? $"Entire stack · {items.Items.Count:N0} items" : $"{selected:N0} of {items.Items.Count:N0} selected";
+        summary.Text = unavailable > 0 ? $"{scope} · {unavailable:N0} unavailable" : scope;
+        decimal bytes = entries.Where(x => !x.Folder && x.Error == null).Sum(x => (decimal)x.Bytes);
+        sizeSummary.Text = $"{entries.Count(x => x.Folder):N0} folders · {bytes:N0} bytes in files";
+        string description = $"{summary.Text}\n{sizeSummary.Text} (excluding folder contents)";
+        ToolTipService.SetToolTip(stack, description);
+        AutomationProperties.SetName(stack, $"Drag to send a copy. {description}");
+        bool any = entries.Length > 0;
+        stack.Visibility = listCard.Visibility = sendCommands.Visibility = ShowIf(any);
+        empty.Visibility = ShowIf(!any);
+        floatingCollect.Visibility = ShowIf(floating && !any);
         removeButton.Content = selected == 0 ? "Clear shelf…" : "Remove selected…";
-        removeButton.IsEnabled = entries.Length > 0;
-        fitAction.IsEnabled = entries.Length > 0 && entries.All(x => !x.Folder && x.Error == null);
+        removeButton.Visibility = ShowIf(any);
+        fitAction.IsEnabled = any && entries.All(x => !x.Folder && x.Error == null);
+    }
+
+    private static Grid ReferenceHeader() => ReferenceLine(new Grid(), RustyUi.Cell("Reference", muted: true),
+        "Kind", "Size", new Grid(), true);
+
+    private static Grid ReferenceLine(FrameworkElement visual, FrameworkElement title, string kind, string size,
+        FrameworkElement mark, bool header = false)
+    {
+        var type = RustyUi.Cell(kind, muted: true);
+        var amount = RustyUi.Cell(size, numeric: true, muted: header);
+        var row = RustyUi.Cells((visual, 1), (title, 3.5), (type, 1), (amount, 1.45), (mark, 1));
+        row.ColumnDefinitions[0].Width = new GridLength(44);
+        row.ColumnDefinitions[^1].Width = new GridLength(30);
+        row.Padding = new Thickness(6, 5, 8, 5);
+        row.SizeChanged += (_, e) =>
+        {
+            bool narrow = e.NewSize.Width < 535;
+            type.Visibility = ShowIf(!narrow);
+            Grid.SetColumnSpan(title, narrow ? 2 : 1);
+            row.ColumnDefinitions[3].Width = narrow ? new GridLength(98) : new GridLength(1.45, GridUnitType.Star);
+            amount.Text = narrow && size == "—" ? kind : size;
+        };
+        return row;
     }
 
     private ListViewItem Item(JsonElement row)
@@ -317,9 +419,11 @@ public sealed partial class MainWindow
             row.GetProperty("folder").GetBoolean(), row.GetProperty("bytes").GetUInt64(), row.GetProperty("error").GetString());
         string hint = row.GetProperty("hint").GetString()!;
         string name = Path.GetFileName(item.Path);
-        var content = new StackPanel { Spacing = 3, Children =
+        var title = RustyUi.Cell(name.Length > 0 ? name : item.Path);
+        title.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
+        var content = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center, Children =
         {
-            Label(name.Length > 0 ? name : item.Path), Caption(item.Error ?? (hint.Length > 0 ? hint : item.Path))
+            title, Caption(item.Error ?? (hint.Length > 0 ? hint : item.Path))
         } };
         FrameworkElement icon = new FontIcon { Glyph = item.Error != null ? "\uE7BA" : item.Folder ? "\uE8B7" : item.Kind switch
         {
@@ -333,20 +437,22 @@ public sealed partial class MainWindow
             bitmap.SetSource(stream);
             icon = new Image { Source = bitmap, Width = 44, Height = 44 };
         }
-        var meta = Caption(item.Error != null ? "Unavailable" : item.Folder ? "Folder" : $"{row.GetProperty("bytes").GetUInt64():N0} bytes");
+        string kind = item.Error != null ? "Unavailable" : item.Folder ? "Folder" :
+            item.Kind switch { "Text" => "Text clip", "Image" => "Image clip", _ => "File" };
+        string size = item.Error != null || item.Folder ? "—" : $"{item.Bytes:N0} B";
         var mark = new CheckBox { MinWidth = 0, Padding = new Thickness(0) };
         var control = new ListViewItem
         {
-            Content = Row(icon, content, Line(meta, mark)), Tag = item, Padding = new Thickness(6, 8, 6, 8),
-            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Content = ReferenceLine(icon, content, kind, size, mark), Tag = item,
+            Style = StyleFor("ResultItem"), Padding = new Thickness(0)
         };
-        AutomationProperties.SetName(mark, $"Select {name}");
+        AutomationProperties.SetName(mark, $"Select {title.Text}");
         mark.SetBinding(CheckBox.IsCheckedProperty, new Binding
         {
             Source = control, Path = new PropertyPath(nameof(ListViewItem.IsSelected)), Mode = BindingMode.TwoWay
         });
-        AutomationProperties.SetName(control, $"{name} · {meta.Text}");
-        ToolTipService.SetToolTip(control, item.Path);
+        AutomationProperties.SetName(control, $"{title.Text} · {kind} · {item.Error ?? size}");
+        ToolTipService.SetToolTip(control, item.Error == null ? item.Path : $"{item.Path}\n{item.Error}");
         HookDrag(control, item);
         control.DoubleTapped += async (_, _) => await GuardAsync(() => Reveal(item));
         var menu = new MenuFlyout();
@@ -395,9 +501,11 @@ public sealed partial class MainWindow
             if (maximized) presenter.Maximize();
         }
         Navigation.IsPaneVisible = !floating;
-        mainCommands.Visibility = shelfCommands.Visibility = ShowIf(!floating);
+        mainCommands.Visibility = shelfCommands.Visibility = extraCommands.Visibility = ShowIf(!floating);
         compactCommands.Visibility = ShowIf(floating);
         floatButton.Content = floating ? "Manage" : "Float";
+        items.Header = floating ? null : ReferenceHeader();
+        Summary();
         if (hostIndex != 0) GoTo(0);
         return Task.CompletedTask;
     }
@@ -412,7 +520,7 @@ public sealed partial class MainWindow
             var body = new StackPanel { Spacing = 8, Children = { content, validation } };
             var dialog = new ContentDialog
             {
-                XamlRoot = Root.XamlRoot, Title = title, Content = new ScrollViewer { Content = body },
+                XamlRoot = Root.XamlRoot, RequestedTheme = Root.RequestedTheme, Title = title, Content = new ScrollViewer { Content = body },
                 PrimaryButtonText = accept, CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Close
             };
             if (submit != null)
