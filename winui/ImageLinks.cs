@@ -35,16 +35,13 @@ public sealed partial class MainWindow
         if (transferring) throw new InvalidOperationException("Finish or cancel the current transfer first.");
         long id = shelf;
         if (!pendingImages.TryGetValue(id, out var links) || !links.TryPeek(out var uri)) return;
-        var panel = new StackPanel { Spacing = 10, Children =
-        {
-            Paragraph($"Download will contact {uri.IdnHost} to get this image (up to 64 MiB)."),
-            new ScrollViewer { Content = Paragraph(uri.AbsoluteUri), MaxHeight = 150 },
-            Paragraph("No redirects, cookies or sign-in. Keep link saves the URL as local text without connecting.")
-        } };
+        var panel = Section(Paragraph($"Download will contact {uri.IdnHost} to get this image (up to 64 MiB)."),
+            RustyUi.Inset(new ScrollViewer { Content = Paragraph(uri.AbsoluteUri), MaxHeight = 150 }),
+            Paragraph("No redirects, cookies or sign-in. Keep link saves the URL as local text without connecting."));
         var dialog = new ContentDialog
         {
             XamlRoot = Root.XamlRoot, RequestedTheme = Root.RequestedTheme, Title = $"Image for {shelfName}",
-            Content = panel, PrimaryButtonText = "Download", SecondaryButtonText = "Keep link",
+            Content = new ScrollViewer { Content = panel }, PrimaryButtonText = "Download", SecondaryButtonText = "Keep link",
             CloseButtonText = "Discard", DefaultButton = ContentDialogButton.Close
         };
         hostDialog = true;

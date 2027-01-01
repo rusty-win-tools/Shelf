@@ -17,6 +17,11 @@ pub fn locate_fit() -> Option<PathBuf> {
 
 fn fit_path(local: Option<&Path>, sibling: Option<&Path>) -> Option<PathBuf> {
     [
+        local.map(|p| p.join(r"Rusty\Hub.WinUI\Rusty\apps\Fit\Fit.exe")),
+        sibling
+            .filter(|p| p.ends_with(r"apps\Shelf"))
+            .and_then(Path::parent)
+            .map(|p| p.join(r"Fit\Fit.exe")),
         local.map(|p| p.join(r"Rusty\apps\Fit\Fit.exe")),
         sibling.map(|p| p.join("Fit.exe")),
     ]
@@ -80,6 +85,12 @@ mod tests {
         fs::create_dir_all(installed.parent().unwrap())?;
         fs::write(&installed, [])?;
         assert_eq!(fit_path(Some(base), Some(base)).as_ref(), Some(&installed));
+        let managed = base.join(r"Rusty\Hub.WinUI\Rusty\apps\Fit\Fit.exe");
+        fs::create_dir_all(managed.parent().unwrap())?;
+        fs::write(&managed, [])?;
+        assert_eq!(fit_path(Some(base), Some(base)).as_ref(), Some(&managed));
+        let shelf_dir = base.join(r"Rusty\Hub.WinUI\Rusty\apps\Shelf");
+        assert_eq!(fit_path(None, Some(&shelf_dir)), Some(managed));
         let paths = vec![base.join("One & two.txt"), base.join("東京.png")];
         for path in &paths {
             fs::write(path, b"sample")?;
